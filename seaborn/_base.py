@@ -103,31 +103,9 @@ import pandas as pd
 from seaborn import color_palette, remove_na, categorical_order, get_color_cycle, desaturate
 from seaborn.utils import QUAL_PALETTES
 
-class DataMapper:
-    def __init__(self, palette_manager, normalizer):
-        self.palette_manager = palette_manager
-        self.normalizer = normalizer
+from abc import ABC
 
-    def map_data(self, data):
-        palette = self.palette_manager.get_palette()
-        order = self.palette_manager.get_order()
-        norm = self.normalizer.get_norm()
-        map_type = self.infer_map_type(palette, norm, data)
-
-        if map_type == 'numeric':
-            levels, lookup_table, norm, cmap = self.numeric_mapping(data, palette, norm)
-        elif map_type == 'categorical':
-            levels, lookup_table = self.categorical_mapping(data, palette, order)
-            norm = None
-            cmap = None
-        else:
-            # TODO this needs actual implementation
-            levels, lookup_table = self.categorical_mapping(list(data), palette, order)
-            norm = None
-            cmap = None
-
-        return levels, lookup_table, norm, cmap
-
+class TypeInferer:
     def infer_map_type(self, palette, norm, data):
         if palette in QUAL_PALETTES:
             map_type = 'categorical'
@@ -140,6 +118,16 @@ class DataMapper:
 
         return map_type
 
+class Validator:
+    def _check_list_length(self, levels, palette, name):
+        n_levels = len(levels)
+        n_colors = len(palette)
+        if n_levels > n_colors:
+            err = '{} with {} levels requires a palette with at least {} colors'.format(name, n_levels, n_levels)
+            raise ValueError(err)
+        return palette
+
+class Mapper:
     def categorical_mapping(self, data, palette, order):
         levels = categorical_order(data, order)
         n_colors = len(levels)
@@ -158,7 +146,7 @@ class DataMapper:
                 else:
                     colors = color_palette('husl', n_colors)
             elif isinstance(palette, list):
-                colors = self._check_list_length(levels, palette, 'palette')
+                colors = Validator()._check_list_length(levels, palette, 'palette')
             else:
                 colors = color_palette(palette, n_colors)
 
@@ -195,13 +183,34 @@ class DataMapper:
 
         return levels, lookup_table, norm, cmap
 
-    def _check_list_length(self, levels, palette, name):
-        n_levels = len(levels)
-        n_colors = len(palette)
-        if n_levels > n_colors:
-            err = '{} with {} levels requires a palette with at least {} colors'.format(name, n_levels, n_levels)
-            raise ValueError(err)
-        return palette
+
+class DataMapper:
+    def __init__(self, palette_manager, normalizer, type_inferer, validator, mapper):
+        self.palette_manager = palette_manager
+        self.normalizer = normalizer
+        self.type_inferer = type_inferer
+        self.validator = validator
+        self.mapper = mapper
+
+    def map_data(self, data):
+        palette = self.palette_manager.get_palette()
+        order = self.palette_manager.get_order()
+        norm = self.normalizer.get_norm()
+        map_type = self.type_inferer.infer_map_type(palette, norm, data)
+
+        if map_type == 'numeric':
+            levels, lookup_table, norm, cmap = self.mapper.numeric_mapping(data, palette, norm)
+        elif map_type == 'categorical':
+            levels, lookup_table = self.mapper.categorical_mapping(data, palette, order)
+            norm = None
+            cmap = None
+        else:
+            # TODO this needs actual implementation
+            levels, lookup_table = self.mapper.categorical_mapping(list(data), palette, order)
+            norm = None
+            cmap = None
+
+        return levels, lookup_table, norm, cmap
 
 
 class PaletteManager:
