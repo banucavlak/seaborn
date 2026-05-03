@@ -85,125 +85,63 @@ class SemanticMapping:
             return self._lookup_single(key, *args, **kwargs)
 
 
-class HueMapping(SemanticMapping):
-    """Mapping that sets artist colors according to data values."""
-    # A specification of the colors that should appear in the plot
-    palette = None
+from abc import ABC
 
-    # An object that normalizes data values to [0, 1] range for color mapping
-    norm = None
-
-    # A continuous colormap object for interpolating in a numeric context
-    cmap = None
-
-    def __init__(
-        self, plotter, palette=None, order=None, norm=None, saturation=1,
-    ):
-        """Map the levels of the `hue` variable to distinct colors.
-
-        Parameters
-        ----------
-        # TODO add generic parameters
-
-        """
-        super().__init__(plotter)
-
-        data = plotter.plot_data.get("hue", pd.Series(dtype=float))
-
-        if isinstance(palette, np.ndarray):
-            msg = (
-                "Numpy array is not a supported type for `palette`. "
-                "Please convert your palette to a list. "
-                "This will become an error in v0.14"
-            )
-            warnings.warn(msg, stacklevel=4)
-            palette = palette.tolist()
-
-        if data.isna().all():
-            if palette is not None:
-                msg = "Ignoring `palette` because no `hue` variable has been assigned."
-                warnings.warn(msg, stacklevel=4)
+class DataMapper(ABC):
+    def categorical_mapping(self, data, palette, order):
+        levels = categorical_order(data, order)
+        n_colors = len(levels)
+        if isinstance(palette, dict):
+            missing = set(levels) - set(palette)
+            if any(missing):
+                err = "The palette dictionary is missing keys: {}"
+                raise ValueError(err.format(missing))
+            lookup_table = palette
         else:
-
-            map_type = self.infer_map_type(
-                palette, norm, plotter.input_format, plotter.var_types["hue"]
-            )
-
-            # Our goal is to end up with a dictionary mapping every unique
-            # value in `data` to a color. We will also keep track of the
-            # metadata about this mapping we will need for, e.g., a legend
-
-            # --- Option 1: numeric mapping with a matplotlib colormap
-
-            if map_type == "numeric":
-
-                data = pd.to_numeric(data)
-                levels, lookup_table, norm, cmap = self.numeric_mapping(
-                    data, palette, norm,
-                )
-
-            # --- Option 2: categorical mapping using seaborn palette
-
-            elif map_type == "categorical":
-
-                cmap = norm = None
-                levels, lookup_table = self.categorical_mapping(
-                    data, palette, order,
-                )
-
-            # --- Option 3: datetime mapping
-
-            else:
-                # TODO this needs actual implementation
-                cmap = norm = None
-                levels, lookup_table = self.categorical_mapping(
-                    # Casting data to list to handle differences in the way
-                    # pandas and numpy represent datetime64 data
-                    list(data), palette, order,
-                )
-
-            self.saturation = saturation
-            self.map_type = map_type
-            self.lookup_table = lookup_table
-            self.palette = palette
-            self.levels = levels
-            self.norm = norm
-            self.cmap = cmap
-
-    def _lookup_single(self, key):
-        """Get the color for a single value, using colormap to interpolate."""
-        try:
-            # Use a value that's in the original data vector
-            value = self.lookup_table[key]
-        except KeyError:
-
-            if self.norm is None:
-                # Currently we only get here in scatterplot with hue_order,
-                # because scatterplot does not consider hue a grouping variable
-                # So unused hue levels are in the data, but not the lookup table
-                return (0, 0, 0, 0)
-
-            # Use the colormap to interpolate between existing datapoints
-            # (e.g. in the context of making a continuous legend)
-            try:
-                normed = self.norm(key)
-            except TypeError as err:
-                if np.isnan(key):
-                    value = (0, 0, 0, 0)
+            if palette is None:
+                if n_colors <= len(get_color_cycle()):
+                    colors = color_palette(None, n_colors)
                 else:
-                    raise err
+                    colors = color_palette("husl", n_colors)
+            elif isinstance(palette, list):
+                colors = self._check_list_length(levels, palette, "palette")
             else:
-                if np.ma.is_masked(normed):
-                    normed = np.nan
-                value = self.cmap(normed)
-
-        if self.saturation < 1:
-            value = desaturate(value, self.saturation)
-
-        return value
-
+                colors = color_palette(palette, n_colors)
+            lookup_table = dict(zip(levels, colors))
+        return levels, lookup_table
+    
+    def numeric_mapping(self, data, palette, norm):
+        if isinstance(palette, dict):
+            levels = list(sorted(palette))
+            colors = [palette[k] for k in sorted(palette)]
+            cmap = mpl.colors.ListedColormap(colors)
+            lookup_table = palette.copy()
+        else:
+            levels = list(np.sort(remove_na(data.unique())))
+            palette = "ch:" if palette is None else palette
+            if isinstance(palette, mpl.colors.Colormap):
+                cmap = palette
+            else:
+                cmap = color_palette(palette, as_cmap=True)
+            if norm is None:
+                norm = mpl.colors.Normalize()
+            elif isinstance(norm, tuple):
+                norm = mpl.colors.Normalize(*norm)
+            elif not isinstance(norm, mpl.colors.Normalize):
+                err = "`hue_norm` must be None, tuple, or Normalize object."
+                raise ValueError(err)
+            if not norm.scaled():
+                norm(np.asarray(data.dropna()))
+            lookup_table = dict(zip(levels, cmap(norm(levels))))
+        return levels, lookup_table, norm, cmap
+    
+    def map_data(self, data, palette, norm):
+        if self.infer_map_type(palette, norm, "long", "numeric") == "categorical":
+            return self.categorical_mapping(data, palette, None)
+        else:
+            return self.numeric_mapping(data, palette, norm)
+    
     def infer_map_type(self, palette, norm, input_format, var_type):
-        """Determine how to implement the mapping."""
         if palette in QUAL_PALETTES:
             map_type = "categorical"
         elif norm is not None:
@@ -214,85 +152,58 @@ class HueMapping(SemanticMapping):
             map_type = "categorical"
         else:
             map_type = var_type
-
         return map_type
+    
+    def _check_list_length(self, levels, palette, name):
+        if len(levels) > len(palette):
+            err = f"{name} has {len(palette)} colors, but {len(levels)} levels."
+            raise ValueError(err)
+        return palette
 
-    def categorical_mapping(self, data, palette, order):
-        """Determine colors when the hue mapping is categorical."""
-        # -- Identify the order and name of the levels
+class ConcreteDataMapper(DataMapper):
+    pass
 
-        levels = categorical_order(data, order)
-        n_colors = len(levels)
+class PaletteManager:
+    def __init__(self, palette, order):
+        self.palette = palette
+        self.order = order
+    
+    def get_palette(self):
+        return self.palette
+    
+    def get_order(self):
+        return self.order
 
-        # -- Identify the set of colors to use
-
-        if isinstance(palette, dict):
-
-            missing = set(levels) - set(palette)
-            if any(missing):
-                err = "The palette dictionary is missing keys: {}"
-                raise ValueError(err.format(missing))
-
-            lookup_table = palette
-
+class Normalizer:
+    def __init__(self, norm):
+        self.norm = norm
+    
+    def normalize(self, data):
+        if self.norm is None:
+            return data
+        elif isinstance(self.norm, tuple):
+            return mpl.colors.Normalize(*self.norm)(data)
+        elif not isinstance(self.norm, mpl.colors.Normalize):
+            err = "`hue_norm` must be None, tuple, or Normalize object."
+            raise ValueError(err)
         else:
+            return self.norm(data)
 
-            if palette is None:
-                if n_colors <= len(get_color_cycle()):
-                    colors = color_palette(None, n_colors)
-                else:
-                    colors = color_palette("husl", n_colors)
-            elif isinstance(palette, list):
-                colors = self._check_list_length(levels, palette, "palette")
-            else:
-                colors = color_palette(palette, n_colors)
+class MapperFactory:
+    def create_mapper(self, palette, norm, input_format, var_type):
+        return ConcreteDataMapper()
 
-            lookup_table = dict(zip(levels, colors))
 
-        return levels, lookup_table
-
-    def numeric_mapping(self, data, palette, norm):
-        """Determine colors when the hue variable is quantitative."""
-        if isinstance(palette, dict):
-
-            # The presence of a norm object overrides a dictionary of hues
-            # in specifying a numeric mapping, so we need to process it here.
-            levels = list(sorted(palette))
-            colors = [palette[k] for k in sorted(palette)]
-            cmap = mpl.colors.ListedColormap(colors)
-            lookup_table = palette.copy()
-
-        else:
-
-            # The levels are the sorted unique values in the data
-            levels = list(np.sort(remove_na(data.unique())))
-
-            # --- Sort out the colormap to use from the palette argument
-
-            # Default numeric palette is our default cubehelix palette
-            # TODO do we want to do something complicated to ensure contrast?
-            palette = "ch:" if palette is None else palette
-
-            if isinstance(palette, mpl.colors.Colormap):
-                cmap = palette
-            else:
-                cmap = color_palette(palette, as_cmap=True)
-
-            # Now sort out the data normalization
-            if norm is None:
-                norm = mpl.colors.Normalize()
-            elif isinstance(norm, tuple):
-                norm = mpl.colors.Normalize(*norm)
-            elif not isinstance(norm, mpl.colors.Normalize):
-                err = "``hue_norm`` must be None, tuple, or Normalize object."
-                raise ValueError(err)
-
-            if not norm.scaled():
-                norm(np.asarray(data.dropna()))
-
-            lookup_table = dict(zip(levels, cmap(norm(levels))))
-
-        return levels, lookup_table, norm, cmap
+class HueMapping(SemanticMapping):
+    def __init__(self, mapper, palette_manager, normalizer, plotter, saturation=1):
+        super().__init__(plotter)
+        self.mapper = mapper
+        self.palette_manager = palette_manager
+        self.normalizer = normalizer
+        self.saturation = saturation
+    
+    def map_data(self, data):
+        return self.mapper.map_data(data, self.palette_manager.get_palette(), self.normalizer.normalize(data))
 
 
 class SizeMapping(SemanticMapping):
