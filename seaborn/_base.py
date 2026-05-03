@@ -26,29 +26,45 @@ from seaborn.utils import (
 )
 
 
+from abc import ABC
+from typing import Any
+import itertools
+import warnings
+import numpy as np
+import pandas as pd
+
+class PlotterInterface(ABC):
+    @abstractmethod
+    def plot(self) -> None:
+        pass
+
+class PlotterAdapter(PlotterInterface):
+    def __init__(self, plotter: Any) -> None:
+        self.plotter = plotter
+    def plot(self) -> None:
+        # Implement the plot method using the plotter object
+        pass
+
+
 class SemanticMapping:
     """Base class for mapping data values to plot attributes."""
 
     # -- Default attributes that all SemanticMapping subclasses must set
-
     # Whether the mapping is numeric, categorical, or datetime
     map_type: str | None = None
-
     # Ordered list of unique values in the input data
     levels = None
-
     # A mapping from the data values to corresponding plot attributes
     lookup_table = None
-
-    def __init__(self, plotter):
-
+    def __init__(self, plotter: 'PlotterInterface'):
         # TODO Putting this here so we can continue to use a lot of the
         # logic that's built into the library, but the idea of this class
         # is to move towards semantic mappings that are agnostic about the
         # kind of plot they're going to be used to draw.
         # Fully achieving that is going to take some thinking.
         self.plotter = plotter
-
+        self.levels = None
+        self.lookup_table = None
     def _check_list_length(self, levels, values, variable):
         """Input check when values are provided as a list."""
         # Copied from _core/properties; eventually will be replaced for that.
@@ -60,23 +76,18 @@ class SemanticMapping:
                 "produce an uninterpretable plot."
             ])
             values = [x for _, x in zip(levels, itertools.cycle(values))]
-
         elif len(values) > len(levels):
             message = " ".join([
                 f"The {variable} list has more values ({len(values)})",
                 f"than needed ({len(levels)}), which may not be intended.",
             ])
             values = values[:len(levels)]
-
         if message:
             warnings.warn(message, UserWarning, stacklevel=6)
-
         return values
-
     def _lookup_single(self, key):
         """Apply the mapping to a single data value."""
         return self.lookup_table[key]
-
     def __call__(self, key, *args, **kwargs):
         """Get the attribute(s) values for the data key."""
         if isinstance(key, (list, np.ndarray, pd.Series)):
