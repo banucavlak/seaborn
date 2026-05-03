@@ -26,22 +26,36 @@ from seaborn.utils import (
 )
 
 
+from abc import ABC
+from typing import TypeVar
+
+T = TypeVar('T')
+
+class PlotterInterface(ABC):
+    def plot(self) -> None:
+        pass
+
+class PlotterAdapter:
+    def __init__(self, plotter: T):
+        self.plotter = plotter
+
+    def plot(self) -> None:
+        # Implement the plot method using the plotter object
+        pass
+
+
 class SemanticMapping:
     """Base class for mapping data values to plot attributes."""
 
     # -- Default attributes that all SemanticMapping subclasses must set
-
     # Whether the mapping is numeric, categorical, or datetime
     map_type: str | None = None
-
     # Ordered list of unique values in the input data
     levels = None
-
     # A mapping from the data values to corresponding plot attributes
     lookup_table = None
 
-    def __init__(self, plotter):
-
+    def __init__(self, plotter: 'PlotterInterface'):
         # TODO Putting this here so we can continue to use a lot of the
         # logic that's built into the library, but the idea of this class
         # is to move towards semantic mappings that are agnostic about the
